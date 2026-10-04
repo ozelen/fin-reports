@@ -333,6 +333,50 @@ def absorb_bank_into_pending(pending: Transaction, bank: Transaction) -> Transac
     return pending
 
 
+def _agent_dbg(hypothesis_id: str, location: str, message: str, data: dict, run_id: str = "post-fix") -> None:
+    # #region agent log
+    import json
+    import time
+    import urllib.request
+
+    payload = {
+        "sessionId": "1fea8f",
+        "runId": run_id,
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "message": message,
+        "data": data,
+        "timestamp": int(time.time() * 1000),
+    }
+    line = json.dumps(payload, default=str)
+    try:
+        with open("/Users/oleksiyzelenyuk/Projects/income-share/.cursor/debug-1fea8f.log", "a") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+    for url in (
+        "http://127.0.0.1:7734/ingest/346c815f-d175-41be-a7b7-74332ee2dce2",
+        "http://host.docker.internal:7734/ingest/346c815f-d175-41be-a7b7-74332ee2dce2",
+    ):
+        try:
+            urllib.request.urlopen(
+                urllib.request.Request(
+                    url,
+                    data=line.encode(),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Debug-Session-Id": "1fea8f",
+                    },
+                    method="POST",
+                ),
+                timeout=1,
+            )
+            break
+        except OSError:
+            continue
+    # #endregion
+
+
 def absorb_statement_rows(user, rows, upload, account) -> tuple[list, int]:
     """Fold matching statement rows into receipt placeholders. Return (to_create, enriched)."""
     pending = list(
@@ -340,10 +384,71 @@ def absorb_statement_rows(user, rows, upload, account) -> tuple[list, int]:
         .prefetch_related("receipts")
     )
     used: set[int] = set()
+    claimed: set[str] = set()
     to_create = []
     enriched = 0
+    hashes = [row["dedupe_hash"] for row in rows if row.get("dedupe_hash")]
+    existing_by_hash = {
+        tx.dedupe_hash: tx
+        for tx in Transaction.objects.filter(owner=user, dedupe_hash__in=hashes)
+    }
+    # #region agent log
+    _agent_dbg(
+        "A",
+        "receipts.py:absorb_statement_rows",
+        "absorb start",
+        {
+            "pending": len(pending),
+            "rows": len(rows),
+            "existing_hashes": len(existing_by_hash),
+        },
+    )
+    # #endregion
     for row in rows:
+        h = row["dedupe_hash"]
+        existing = existing_by_hash.get(h)
         hit = _pick_pending(pending, used, row)
+        bank = (
+            existing
+            if existing is not None
+            and existing.id not in used
+            and (existing.upload_id is not None or existing.account_id is not None)
+            else None
+        )
+        if bank is not None:
+            # #region agent log
+            _agent_dbg(
+                "A",
+                "receipts.py:absorb_statement_rows",
+                "row hash already on bank tx",
+                {
+                    "bank_id": bank.id,
+                    "pending_id": None if hit is None else hit.id,
+                    "amount": str(row.get("amount")),
+                    "date": str(row.get("operation_date")),
+                },
+            )
+            # #endregion
+            if hit is None:
+                claimed.add(h)
+                continue
+            absorb_bank_into_pending(hit, bank)
+            enrich_transaction(hit, row, upload, account)
+            used.add(hit.id)
+            claimed.add(h)
+            existing_by_hash[h] = hit
+            enriched += 1
+            continue
+        if h in claimed:
+            # #region agent log
+            _agent_dbg(
+                "B",
+                "receipts.py:absorb_statement_rows",
+                "duplicate hash in this file",
+                {"amount": str(row.get("amount")), "date": str(row.get("operation_date"))},
+            )
+            # #endregion
+            continue
         if hit is None and account is not None:
             # Revolut PENDING → COMPLETED (same date/amount/concept, balance filled).
             hit = (
@@ -363,9 +468,25 @@ def absorb_statement_rows(user, rows, upload, account) -> tuple[list, int]:
             to_create.append(
                 Transaction(owner=user, upload=upload, account=account, **row)
             )
+            claimed.add(h)
             continue
+        # #region agent log
+        _agent_dbg(
+            "C",
+            "receipts.py:absorb_statement_rows",
+            "enrich pending with new row",
+            {
+                "pending_id": hit.id,
+                "amount": str(row.get("amount")),
+                "date": str(row.get("operation_date")),
+                "hash_conflict": h in existing_by_hash,
+            },
+        )
+        # #endregion
         enrich_transaction(hit, row, upload, account)
         used.add(hit.id)
+        claimed.add(h)
+        existing_by_hash[h] = hit
         enriched += 1
     return to_create, enriched
 

@@ -6,7 +6,13 @@ from django.core.files.base import ContentFile
 from django.test import TestCase
 
 from core.models import Account, PurchaseItem, Receipt, Transaction, Upload
-from core.receipts import ensure_placeholder, link_receipt, try_match_receipt
+from core.receipts import (
+    absorb_statement_rows,
+    ensure_placeholder,
+    ingest_statement,
+    link_receipt,
+    try_match_receipt,
+)
 
 
 class ReceiptDedupeTests(TestCase):
@@ -91,3 +97,87 @@ class ReceiptDedupeTests(TestCase):
         self.assertEqual(second.transaction_id, first.transaction_id)
         self.assertFalse(Receipt.objects.filter(pk=first.pk).exists())
         self.assertEqual(PurchaseItem.objects.filter(transaction=second.transaction).count(), 5)
+
+
+class AbsorbStatementTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("u", password="x")
+        self.account = Account.objects.create(owner=self.user, name="Santander")
+        self.upload = Upload.objects.create(
+            owner=self.user,
+            original_filename="export_excel.xlsx",
+            file=ContentFile(b"x", name="export_excel.xlsx"),
+        )
+        self.bank = Transaction.objects.create(
+            owner=self.user,
+            upload=self.upload,
+            account=self.account,
+            operation_date=date(2026, 7, 18),
+            concept="PAGO MOVIL EN CARREFOUR SALER",
+            counterparty="CARREFOUR",
+            amount=Decimal("-55.83"),
+            balance=Decimal("1948.32"),
+            currency="EUR",
+            dedupe_hash="bank-carrefour",
+        )
+
+    def test_reimport_merges_placeholder_instead_of_hash_clash(self):
+        receipt = Receipt.objects.create(
+            owner=self.user,
+            merchant="Carrefour El Saler",
+            amount=Decimal("55.83"),
+            currency="EUR",
+            document_date=date(2026, 7, 18),
+        )
+        pending = ensure_placeholder(receipt)
+        self.assertIsNone(pending.upload_id)
+        later = Upload.objects.create(
+            owner=self.user,
+            original_filename="export_excel.xlsx",
+            file=ContentFile(b"y", name="export_excel2.xlsx"),
+        )
+        row = {
+            "operation_date": date(2026, 7, 18),
+            "value_date": date(2026, 7, 18),
+            "concept": "PAGO MOVIL EN CARREFOUR SALER",
+            "counterparty": "CARREFOUR",
+            "amount": Decimal("-55.83"),
+            "balance": Decimal("1948.32"),
+            "currency": "EUR",
+            "metadata": {},
+            "dedupe_hash": "bank-carrefour",
+        }
+        extra = ingest_statement(
+            self.user, later, self.account, {"meta": {}, "rows": [row]}
+        )
+        pending.refresh_from_db()
+        receipt.refresh_from_db()
+        self.assertEqual(extra["receipts_enriched"], 1)
+        self.assertFalse(Transaction.objects.filter(pk=self.bank.pk).exists())
+        self.assertEqual(pending.dedupe_hash, "bank-carrefour")
+        self.assertEqual(pending.upload_id, later.id)
+        self.assertEqual(receipt.transaction_id, pending.id)
+
+    def test_reimport_without_receipt_skips_existing_hash(self):
+        later = Upload.objects.create(
+            owner=self.user,
+            original_filename="export_excel.xlsx",
+            file=ContentFile(b"y", name="export_excel2.xlsx"),
+        )
+        row = {
+            "operation_date": date(2026, 7, 18),
+            "value_date": None,
+            "concept": "PAGO MOVIL EN CARREFOUR SALER",
+            "counterparty": "CARREFOUR",
+            "amount": Decimal("-55.83"),
+            "balance": Decimal("1948.32"),
+            "currency": "EUR",
+            "metadata": {},
+            "dedupe_hash": "bank-carrefour",
+        }
+        to_create, enriched = absorb_statement_rows(
+            self.user, [row], later, self.account
+        )
+        self.assertEqual(to_create, [])
+        self.assertEqual(enriched, 0)
+        self.assertTrue(Transaction.objects.filter(pk=self.bank.pk).exists())
