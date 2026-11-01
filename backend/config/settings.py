@@ -116,6 +116,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
+        "core.authentication.AppTokenAuthentication",
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
@@ -162,6 +163,11 @@ LOGGING = {
 }
 
 # --- Gemini (transaction classification + Telegram agent) ---
+# app.zelen.uk mints user tokens; empty public key disables that path.
+APP_ISSUER = os.environ.get("APP_ISSUER", "https://app.zelen.uk")
+APP_AUDIENCE = os.environ.get("APP_AUDIENCE", "fin")
+APP_JWT_PUBLIC_KEY = os.environ.get("APP_JWT_PUBLIC_KEY", "").replace("\\n", "\n")
+
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai/"

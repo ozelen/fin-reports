@@ -21,11 +21,12 @@ from django.utils import timezone
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import ai, parsing
+from .filing import pdf_creation_date
 from .criteria import apply_criteria
 from .export import build_workbook
 from .filters import TransactionFilter
@@ -34,6 +35,7 @@ from . import invoicing
 from .redact import RedactError, known_amounts, redact_name, redact_pdf, secret_phrases
 from .fx import Converter, _unique, exclude_ignored, series_eur, summarize_eur
 from .receipts import (
+    save_receipt,
     candidate_transactions,
     ingest_statement,
     link_receipt,
@@ -101,15 +103,18 @@ class UploadViewSet(
         return Upload.objects.filter(owner=self.request.user)
 
     def _resolve_account(self, request):
-        """Pick the bank account for this upload: requested, else default, else first."""
+        """Pick the bank account for this upload: the requested one, else default, else first.
+
+        A requested account that is not one of the user's bank accounts is an error,
+        never a silent fallback: a statement in the wrong account is worse than no import.
+        """
         banks = Account.objects.filter(owner=request.user, kind=Account.KIND_BANK)
         account_id = request.data.get("account")
         if account_id:
             account = banks.filter(id=account_id).first()
-            if account is not None:
-                return account
-            if Account.objects.filter(owner=request.user, id=account_id).exists():
-                raise ValidationError({"account": "Statements go into a bank account."})
+            if account is None:
+                raise ValidationError({"account": "Not one of your bank accounts."})
+            return account
         return banks.filter(is_default=True).first() or banks.order_by("id").first()
 
     def create(self, request, *args, **kwargs):
@@ -606,6 +611,28 @@ class ReceiptViewSet(
 ):
     serializer_class = ReceiptSerializer
     filterset_fields = ["kind"]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def create(self, request, *args, **kwargs):
+        """Same path as a file sent to the bot: store, queue for parsing."""
+        file_obj = request.FILES.get("file")
+        if not file_obj:
+            raise ValidationError({"file": "No file provided."})
+        data = file_obj.read()
+        receipt = save_receipt(
+            request.user,
+            data=data,
+            filename=file_obj.name,
+            mime_type=file_obj.content_type or "",
+            caption=request.data.get("caption", ""),
+            source=Receipt.SOURCE_WEB,
+            extract=False,
+        )
+        if request.data.get("kind") == Receipt.KIND_INVOICE:
+            receipt.kind = Receipt.KIND_INVOICE
+            receipt.document_date = receipt.document_date or pdf_creation_date(data)
+            receipt.save(update_fields=["kind", "document_date"])
+        return Response(self.get_serializer(receipt).data, status=status.HTTP_201_CREATED)
 
     def get_queryset(self):
         return (
