@@ -9,6 +9,7 @@ from .models import (
     FxRate,
     Invoice,
     IssuerProfile,
+    PayPeriod,
     PurchaseItem,
     Receipt,
     Recurrence,
@@ -206,6 +207,12 @@ class ClientAdmin(admin.ModelAdmin):
     )
     list_filter = ("owner", "vat_mode", "currency", "billing_unit")
     search_fields = ("name", "tax_id", "match_text")
+
+
+@admin.register(PayPeriod)
+class PayPeriodAdmin(admin.ModelAdmin):
+    list_display = ("client", "start", "end", "pay_date", "days", "invoice")
+    list_filter = ("client",)
 
 
 @admin.register(Document)

@@ -27,6 +27,9 @@ served together via **Docker Compose**.
 - Invoicing: clients, issuer profile, draft→issued registry (immutable once issued),
   working-days hour advisor (`8 × Mon–Fri`), bank-account requisites snapshotted onto
   each invoice, XLSX/PDF generation, and import of existing `.xlsx` invoices.
+- Pay periods: irregular client pay cycles (e.g. 3-/5-week months). Paste the payroll
+  calendar to the Telegram agent; the bot drafts each invoice 3 days before its pay date
+  and emails it to the client's invoice address when you tell it to (`EMAIL_*` in `.env`).
 - Documents registry: per-client files (agreements, orders, offers) and personal files
   (tax declarations, certificates), with upload/download and filters.
 - JWT authentication. A single superuser is seeded from environment variables.

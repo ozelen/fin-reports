@@ -7,6 +7,7 @@ from django.core.files import File
 from django.core.management.base import BaseCommand
 from django.db.models import Count
 
+from core import payperiods
 from core.clients import backfill
 from core.models import Client, Document
 
@@ -185,6 +186,7 @@ CLIENTS = [
             "match_text": "Quarrymare",
             "active_from": date(2026, 9, 21),
             "active_to": date(2027, 3, 20),
+            "invoice_email": "umbrellainvoices@fenero.ie",
             "notes": (
                 "Autodesk (Barcelona) via CPL Solutions Limited. "
                 "Bill-to is TIFO umbrella Quarrymare Limited (Fenero, CRO 568284). "
@@ -192,6 +194,12 @@ CLIENTS = [
                 "Reverse charge (IE B2B)."
             ),
         },
+        # CPL pay cycles (Alex Leonard's emails). Earlier ones were invoiced by hand.
+        "pay_periods": [
+            {"start": "2026-10-19", "end": "2026-11-22"},  # 5 weeks, paid 12 Dec
+            {"start": "2026-11-23", "end": "2026-12-13"},  # 3 weeks, paid 12 Jan
+            {"start": "2026-12-14", "end": "2027-01-17"},  # 5 weeks, paid 12 Feb
+        ],
         "docs": [
             {
                 "paths": [
@@ -300,6 +308,9 @@ class Command(BaseCommand):
             )
             verb = "Created" if created else "Updated"
             self.stdout.write(f"{verb}: {client.display_name()} ({client.name})")
+            if spec.get("pay_periods"):
+                n = len(payperiods.upsert_periods(user, client, spec["pay_periods"]))
+                self.stdout.write(f"  Pay periods: {n}")
             for doc in spec.get("docs") or []:
                 path = _resolve_doc(doc, docs_dir)
                 if not path:

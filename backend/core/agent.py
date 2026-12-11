@@ -9,7 +9,8 @@ from django.db.models import Count, Q, Sum
 
 from .criteria import apply_criteria
 from .fx import exclude_ignored, summarize_eur
-from .models import Account, Invoice, PurchaseItem, Receipt, Tag, Transaction, TransactionTag
+from . import payperiods
+from .models import Account, Invoice, PayPeriod, PurchaseItem, Receipt, Tag, Transaction, TransactionTag
 from .receipts import (
     candidate_transactions,
     filter_by_name_tokens,
@@ -46,6 +47,12 @@ Rules:
   tags from list_tags; create a tag only when none fit. Then tag the parent
   transaction with the union of item tags (tag_transaction).
 - To attach a product photo to an item, call await_item_photo then tell the user to send it.
+- Pay periods: when the owner pastes or forwards a client's payroll calendar / pay-cycle
+  dates, call set_pay_periods with every period in it. Invoice drafts are created
+  automatically a few days before each pay date. If the owner tells you how many
+  days they really worked, call set_pay_periods again for that period with `days`.
+- send_invoice emails the client and cannot be undone. Call it only when the owner's
+  latest message explicitly asks to send that invoice — never on your own initiative.
 - Today is {today}.
 """
 
@@ -158,6 +165,53 @@ TOOLS = [
                     "year": {"type": "integer"},
                     "limit": {"type": "integer"},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_pay_periods",
+            "description": "Create or update a client's pay periods (keyed by start date). Dates are YYYY-MM-DD.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "client": {"type": "string", "description": "Client name or short name, e.g. Autodesk"},
+                    "periods": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "start": {"type": "string"},
+                                "end": {"type": "string"},
+                                "pay_date": {"type": "string", "description": "Omit to default to the 12th of the month after `end`."},
+                                "days": {"type": "number", "description": "Days actually worked; omit for every Mon-Fri."},
+                            },
+                            "required": ["start", "end"],
+                        },
+                    },
+                },
+                "required": ["client", "periods"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_pay_periods",
+            "description": "List pay periods with their invoice (if drafted/issued/sent).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_invoice",
+            "description": "Issue the invoice if it is a draft and email its PDF to the client's invoice email. Irreversible.",
+            "parameters": {
+                "type": "object",
+                "properties": {"invoice_id": {"type": "integer"}},
+                "required": ["invoice_id"],
             },
         },
     },
@@ -348,6 +402,25 @@ def _receipt_row(r: Receipt) -> dict:
         "filename": r.original_filename,
         "notes": (r.notes or "")[:200],
         "items": items,
+    }
+
+
+def _period_row(p: PayPeriod) -> dict:
+    inv = p.invoice
+    return {
+        "client": p.client.display_name(),
+        "start": p.start.isoformat(),
+        "end": p.end.isoformat(),
+        "pay_date": p.pay_date.isoformat(),
+        "quantity": str(payperiods.quantity(p)),
+        "unit": p.client.billing_unit,
+        "invoice": inv and {
+            "id": inv.id,
+            "number": inv.number,
+            "status": inv.status,
+            "total": str(inv.total_amount),
+            "sent": bool(inv.sent_at),
+        },
     }
 
 
@@ -572,6 +645,30 @@ def _run_tool(user, name: str, args: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             return {"error": str(exc)}
         return {"ok": True, "receipt": _receipt_row(receipt)}
+
+    if name == "set_pay_periods":
+        client = payperiods.find_client(user, args.get("client"))
+        if not client:
+            return {"error": f"no client matching {args.get('client')!r}"}
+        try:
+            periods = payperiods.upsert_periods(user, client, args.get("periods") or [])
+        except (KeyError, ValueError, ArithmeticError) as exc:
+            return {"error": f"bad period: {exc}"}
+        return {"ok": True, "periods": [_period_row(p) for p in periods]}
+
+    if name == "list_pay_periods":
+        qs = PayPeriod.objects.filter(owner=user).select_related("client", "invoice")
+        return {"periods": [_period_row(p) for p in qs]}
+
+    if name == "send_invoice":
+        inv = Invoice.objects.filter(owner=user, id=args.get("invoice_id")).first()
+        if not inv:
+            return {"error": "invoice not found"}
+        try:
+            to = payperiods.send_invoice(inv)
+        except Exception as exc:  # noqa: BLE001 - SMTP errors go back to the owner
+            return {"error": str(exc)}
+        return {"ok": True, "sent_to": to, "number": inv.number, "total": str(inv.total_amount)}
 
     if name == "list_invoices":
         qs = Invoice.objects.filter(owner=user)

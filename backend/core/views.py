@@ -804,6 +804,11 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             start=start,
             end=end,
         )
+        if client_id and client:
+            from . import payperiods
+
+            # A pay period ending in this month beats the calendar-month count.
+            advice.update(payperiods.advice_for(client, year, month))
         unit_price = request.query_params.get("unit_price")
         if unit_price is not None:
             from decimal import Decimal

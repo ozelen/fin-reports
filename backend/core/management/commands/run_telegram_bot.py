@@ -11,7 +11,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db.models import Q
 
-from core import agent, telegram as tg
+from core import agent, payperiods, telegram as tg
 from core.ai import AiNotConfigured, AiUnavailable
 from core.filing import classify_upload, pdf_creation_date, save_personal_document
 from core.models import Account, Document, PurchaseItem, Receipt, TelegramLink, Upload
@@ -130,6 +130,27 @@ class Command(BaseCommand):
                 _try_parse_one()
             except Exception:  # noqa: BLE001
                 log.exception("parse queue")
+            try:
+                _draft_due_invoices()
+            except Exception:  # noqa: BLE001
+                log.exception("pay periods")
+
+
+_last_invoice_check = float("-inf")
+
+
+def _draft_due_invoices() -> None:
+    """Hourly: draft invoices for pay periods nearing their pay date and tell the owner."""
+    # ponytail: the poll loop is the scheduler; move to cron if the bot ever stops being always-on.
+    global _last_invoice_check
+    if time.monotonic() - _last_invoice_check < 3600:
+        return
+    _last_invoice_check = time.monotonic()
+    for link in TelegramLink.objects.select_related("owner"):
+        for period in payperiods.generate_due(link.owner):
+            text = payperiods.describe(period)
+            _say(link.chat_id, text)
+            _note_history(link, "(scheduled pay-period check)", text)
 
 
 def _offset_path() -> Path:

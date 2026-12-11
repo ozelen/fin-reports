@@ -145,6 +145,7 @@ export default function Invoices() {
     );
     base.quantity = String(adv.suggested_quantity ?? adv.suggested_hours);
     base.sale_date = adv.sale_date;
+    if (adv.description) base.description = adv.description;
     base.due_date = adv.suggested_due_date;
     base.number = adv.suggested_number;
     setForm(base);
@@ -185,6 +186,7 @@ export default function Invoices() {
     const adv = await refreshAdvice(year, month, next.unit_price, next.unit, next.client);
     next.quantity = String(adv.suggested_quantity ?? adv.suggested_hours);
     next.sale_date = adv.sale_date;
+    if (adv.description) next.description = adv.description;
     setForm(next);
   };
 
@@ -385,7 +387,10 @@ export default function Invoices() {
           <Stack spacing={2} sx={{ mt: 1 }}>
             {advice && (
               <Alert severity="info">
-                Working days in {advice.month}/{advice.year}: <b>{advice.working_days}</b> →
+                {advice.period_start
+                  ? `Pay period ${advice.period_start} – ${advice.period_end} (paid ${advice.pay_date})`
+                  : `Working days in ${advice.month}/${advice.year}`}
+                : <b>{advice.working_days}</b> →
                 suggested{" "}
                 <b>
                   {advice.suggested_quantity ?? advice.suggested_hours}

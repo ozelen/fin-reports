@@ -144,6 +144,7 @@ class ClientSerializer(serializers.ModelSerializer):
             "active_from",
             "active_to",
             "is_active",
+            "invoice_email",
             "notes",
             "created_at",
         ]

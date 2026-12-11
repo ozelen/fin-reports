@@ -603,6 +603,9 @@ class Client(models.Model):
     )
     active_from = models.DateField(null=True, blank=True)
     active_to = models.DateField(null=True, blank=True)
+    invoice_email = models.EmailField(
+        blank=True, help_text="Where issued invoices are emailed (send_invoice)."
+    )
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -702,6 +705,7 @@ class Invoice(models.Model):
     xlsx_file = models.FileField(upload_to="invoices/", blank=True)
     pdf_file = models.FileField(upload_to="invoices/", blank=True)
     issued_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -737,6 +741,45 @@ class Invoice(models.Model):
         self.net_amount = net
         self.vat_amount = vat
         self.total_amount = net + vat
+
+
+class PayPeriod(models.Model):
+    """One client pay cycle (e.g. CPL's 3/5-week months). Drives invoice drafts."""
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="pay_periods"
+    )
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="pay_periods"
+    )
+    start = models.DateField()
+    end = models.DateField()
+    pay_date = models.DateField(help_text="Client pays on this date; invoice is due before it.")
+    days = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Days actually worked. Empty = every Mon–Fri in the period.",
+    )
+    invoice = models.OneToOneField(
+        Invoice,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="pay_period",
+    )
+
+    class Meta:
+        ordering = ["start"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["client", "start"], name="uniq_client_period_start"
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.client.display_name()} {self.start}–{self.end}"
 
 
 class Document(models.Model):
